@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Matrix Helm Chart Values",
+  "type": "object",
+  "required": ["global", "matrix"],
+  "properties": {
+    "global": {
+      "type": "object",
+      "required": ["gateway", "gatewayNamespace"],
+      "properties": {
+        "gateway": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of the Envoy Gateway resource"
+        },
+        "gatewayNamespace": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Namespace where the Gateway lives"
+        }
+      }
+    },
+    "matrix": {
+      "type": "object",
+      "required": ["serverName", "host", "database", "secrets"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "serverName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Matrix domain part of user IDs, e.g. matrix.example.com → @user:matrix.example.com"
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "synapse": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Official Synapse image, e.g. matrixdotorg/synapse:v1.156.0"
+            },
+            "element": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Official Element Web image, e.g. vectorim/element-web:v1.12.23"
+            },
+            "admin": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Official Synapse Admin image, e.g. etkecc/synapse-admin:v1.3.0"
+            }
+          }
+        },
+        "imagePullSecretName": {
+          "type": "string",
+          "description": "Pre-existing docker-registry Secret for private registries. Empty for public upstream images."
+        },
+        "host": {
+          "type": "object",
+          "required": ["frontend"],
+          "properties": {
+            "frontend": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Hostname serving Element Web and the Synapse client API"
+            },
+            "admin": {
+              "type": "string",
+              "description": "Hostname serving the Synapse Admin panel"
+            },
+            "rtc": {
+              "type": "string",
+              "description": "Hostname serving the MatrixRTC authorisation service (lk-jwt-service)"
+            }
+          }
+        },
+        "auth": {
+          "type": "object",
+          "properties": {
+            "oidcEnabled": {
+              "type": "boolean",
+              "description": "true (default) = OIDC/SSO offered in addition to password login; false = password login only. Password login is always enabled."
+            }
+          }
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "auth": {
+              "type": "string",
+              "pattern": "^$|^oidc://",
+              "description": "OIDC connection string: oidc://CLIENT_ID:CLIENT_SECRET@ISSUER_HOST?scope=... Empty secret = public client (PKCE). Empty string disables OIDC."
+            }
+          }
+        },
+        "database": {
+          "type": "object",
+          "required": ["host", "name", "user", "password"],
+          "properties": {
+            "host": { "type": "string", "minLength": 1 },
+            "port": { "type": "integer" },
+            "name": { "type": "string", "minLength": 1 },
+            "user": { "type": "string", "minLength": 1 },
+            "password": { "type": "string", "minLength": 1 }
+          }
+        },
+        "secrets": {
+          "type": "object",
+          "required": ["macaroonSecretKey", "formSecret", "registrationSharedSecret"],
+          "properties": {
+            "macaroonSecretKey": { "type": "string", "minLength": 32 },
+            "formSecret": { "type": "string", "minLength": 32 },
+            "registrationSharedSecret": { "type": "string", "minLength": 32 }
+          }
+        },
+        "turn": {
+          "type": "object",
+          "properties": {
+            "uri": { "type": "string" },
+            "sharedSecret": { "type": "string" }
+          }
+        },
+        "rtc": {
+          "type": "object",
+          "description": "MatrixRTC (Element Call) transport; required by Element X mobile calls",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "image": { "type": "string" },
+            "livekitUrl": { "type": "string", "pattern": "^$|^wss?://" },
+            "livekitKey": { "type": "string" },
+            "livekitSecret": { "type": "string" }
+          }
+        },
+        "users": {
+          "type": "array",
+          "description": "Accounts provisioned by the post-install job (idempotent; existing users untouched)",
+          "items": {
+            "type": "object",
+            "required": ["name", "password"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "password": { "type": "string", "minLength": 8 },
+              "admin": { "type": "boolean" }
+            }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "properties": {
+            "size": { "type": "string" },
+            "storageClassName": { "type": "string" }
+          }
+        },
+        "gc": {
+          "type": "object",
+          "description": "Scheduled cleanup of single-member rooms (docker/gc CronJob)",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "image": { "type": "string", "minLength": 1 },
+            "schedule": { "type": "string", "minLength": 1 },
+            "timeZone": { "type": "string" },
+            "memberThreshold": { "type": "integer", "minimum": 0 },
+            "dryRun": { "type": "boolean" },
+            "block": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}

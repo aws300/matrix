@@ -1,0 +1,6 @@
+apiVersion: v2
+name: matrix
+description: A Helm chart for Matrix IM — Synapse homeserver, Element Web client and Synapse Admin panel (official upstream images only)
+type: application
+version: 0.4.1
+appVersion: "1.156.0"

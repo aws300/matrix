@@ -1,0 +1,80 @@
+name: Deploy Helm to EKS
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - v*
+
+# All external dependencies are declared here as env vars; the job body only
+# references env.* (or shell vars in run:), so this file copies to any matrix
+# repo unchanged. Configure as repository variables (Settings → Secrets and
+# variables → Actions → Variables): AWS_ACCOUNT_ID, AWS_REGION, EKS_CLUSTER,
+# DOMAIN (shared infra). Repo secret (optional): OIDC_AUTH (the oidc://
+# connection string; falls back to the chart's values.yaml default when
+# unset). Set the OIDC_ENABLED variable to "false" for password-only login.
+env:
+  AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-west-2' }}
+  EKS_CLUSTER: ${{ vars.EKS_CLUSTER }}
+  # App name = repo name; doubles as k8s namespace + Helm release name.
+  APP: ${{ github.event.repository.name }}
+  # Consumed by scripts/render-values.sh via the render step's env.
+  # Public hosts derived from repo name + shared DOMAIN: frontend on
+  # <repo>.<domain>, admin panel on <repo>-admin.<domain>.
+  HOST: ${{ github.event.repository.name }}.${{ vars.DOMAIN }}
+  ADMIN_HOST: ${{ github.event.repository.name }}-admin.${{ vars.DOMAIN }}
+  # OIDC_ENABLED: set the repo variable to "false" for password-only login.
+  # Unset/anything else keeps OIDC/SSO enabled alongside password login.
+  OIDC_ENABLED: ${{ vars.OIDC_ENABLED }}
+
+permissions:
+  contents: read
+  id-token: write
+  packages: read
+
+jobs:
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/GithubActionsRole
+        aws-region: ${{ env.AWS_REGION }}
+
+    # All images are public upstream images, so no imagePullSecret is needed.
+    # Just ensure the namespace exists before the Helm deploy.
+    - name: Ensure namespace
+      run: |
+        aws eks update-kubeconfig --name "${EKS_CLUSTER}" --region "${AWS_REGION}"
+        kubectl create namespace "${APP}" --dry-run=client -o yaml | kubectl apply -f -
+
+    # Render deploy-time overrides (public hosts, optional OIDC) into a
+    # values file. The chart's value structure lives in the script, not in
+    # this workflow. Write INTO the workspace so the containerized deploy
+    # action (which only mounts $GITHUB_WORKSPACE) can read it.
+    - name: Render deploy values file
+      env:
+        OIDC_AUTH: ${{ secrets.OIDC_AUTH }}
+      run: |
+        scripts/render-values.sh > "${GITHUB_WORKSPACE}/deploy-values.yaml"
+        echo "--- rendered deploy-values.yaml ---"
+        sed 's/\(auth: \).*/\1<redacted>/' "${GITHUB_WORKSPACE}/deploy-values.yaml"
+
+    - name: Deploy Helm to Amazon EKS
+      uses: bitovi/github-actions-deploy-eks-helm@v1.2.12
+      with:
+        aws-region: ${{ env.AWS_REGION }}
+        cluster-name: ${{ env.EKS_CLUSTER }}
+        chart-path: charts/
+        config-files: deploy-values.yaml
+        namespace: ${{ env.APP }}
+        name: ${{ env.APP }}

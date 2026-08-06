@@ -1,0 +1,111 @@
+global:
+  gateway: eg
+  gatewayNamespace: envoy-gateway-system
+
+matrix:
+  enabled: true
+  # serverName: the Matrix domain part of user IDs, e.g. @admin:matrix.example.com.
+  # Changing it after first deploy requires wiping the database.
+  serverName: matrix.example.com
+  # Official upstream images only — no custom builds.
+  image:
+    synapse: matrixdotorg/synapse:v1.156.0
+    element: vectorim/element-web:v1.12.23
+    admin: etkecc/synapse-admin:v1.3.0
+  # imagePullSecretName: name of a pre-existing docker-registry Secret used to
+  # pull images from a PRIVATE registry. All images above are PUBLIC upstream
+  # images, so this is empty by default.
+  imagePullSecretName: ""
+  host:
+    # Element Web + Synapse client API (path-based routing on one host).
+    frontend: matrix.example.com
+    # Synapse Admin panel.
+    admin: matrix-admin.example.com
+    # MatrixRTC authorisation service (lk-jwt-service) for Element Call.
+    rtc: matrix-rtc.example.com
+  # auth.oidcEnabled: switch for OIDC/SSO login. Password login is ALWAYS
+  # enabled; OIDC is offered in addition when this is true.
+  #   true (default) → login page offers both username/password and SSO.
+  #                    On SSO login, a Matrix user is auto-created from the
+  #                    email prefix if missing, or the OIDC account is linked
+  #                    to the existing user with that localpart.
+  #   false          → username/password login only.
+  auth:
+    oidcEnabled: true
+  config:
+    # OIDC connection string: oidc://CLIENT_ID:CLIENT_SECRET@ISSUER_HOST?scope=...
+    # (same format as the scaffold chart). An empty CLIENT_SECRET (as below)
+    # means a public client: Synapse uses client_auth_method "none" + PKCE.
+    auth: "oidc://YOUR_OIDC_CLIENT_ID:@account.example.com?scope=offline%20profile%20email%20openid"
+  database:
+    host: postgres.base.svc.cluster.local
+    port: 5432
+    name: synapse
+    user: admin
+    password: CHANGE_ME_DB_PASSWORD
+  # Synapse internal secrets. Leave as-is unless rotating; changing
+  # macaroonSecretKey invalidates all sessions.
+  #
+  # Generate fresh random values before deploying, e.g.:
+  #   openssl rand -hex 32
+  secrets:
+    macaroonSecretKey: "CHANGE_ME_GENERATE_A_RANDOM_HEX_STRING"
+    formSecret: "CHANGE_ME_GENERATE_A_RANDOM_HEX_STRING"
+    registrationSharedSecret: "CHANGE_ME_GENERATE_A_RANDOM_HEX_STRING"
+  # TURN server for legacy 1:1 calls (Element Web ↔ Element Web).
+  turn:
+    uri: "turn:turn.example.com:3478?transport=udp"
+    sharedSecret: "CHANGE_ME_TURN_SHARED_SECRET"
+  # MatrixRTC (Element Call) transport — required by Element X mobile apps.
+  # lk-jwt-service exchanges a Matrix OpenID token for a LiveKit JWT; the
+  # LiveKit SFU itself is the shared deployment in the `livekit` namespace.
+  rtc:
+    enabled: true
+    image: ghcr.io/element-hq/lk-jwt-service:0.3.0
+    livekitUrl: "wss://livekit.example.com"
+    livekitKey: "CHANGE_ME_LIVEKIT_KEY"
+    livekitSecret: "CHANGE_ME_LIVEKIT_SECRET"
+  # users: provisioned by a post-install/post-upgrade Job via the Synapse
+  # admin register API (idempotent). Replace these placeholder passwords with
+  # your own strong values before deploying (or rotate later with
+  # scripts/update_password.sh).
+  users:
+    - name: admin
+      password: "CHANGE_ME_ADMIN_PASSWORD"
+      admin: true
+    - name: listener
+      password: "CHANGE_ME_PASSWORD"
+      admin: false
+    - name: agent
+      password: "CHANGE_ME_PASSWORD"
+      admin: false
+    - name: user1
+      password: "CHANGE_ME_PASSWORD"
+      admin: false
+    - name: user2
+      password: "CHANGE_ME_PASSWORD"
+      admin: false
+    - name: user3
+      password: "CHANGE_ME_PASSWORD"
+      admin: false
+  storage:
+    # PVC size for Synapse data (media store + signing key).
+    size: 10Gi
+    # storageClassName: empty uses the cluster default (efs-sc).
+    storageClassName: ""
+  # gc: scheduled cleanup of single-member ("empty") rooms. A CronJob runs
+  # docker/gc, which kicks the lone member of each such room and purges it.
+  gc:
+    enabled: true
+    # Custom image (built from docker/gc, pushed to your registry by
+    # scripts/deploy.sh gc). Replace with your own registry/repository.
+    image: "YOUR_REGISTRY/matrix-gc:latest"
+    # schedule + timeZone: 04:00 Beijing time every day.
+    schedule: "0 4 * * *"
+    timeZone: "Asia/Shanghai"
+    # memberThreshold: rooms with joined members <= this are cleaned (1 = solo).
+    memberThreshold: 1
+    # dryRun: true → only log what would be deleted, never delete.
+    dryRun: false
+    # block: true → also block the room id after deletion (prevents re-creation).
+    block: false

@@ -1,0 +1,65 @@
+{{- if .Values.matrix.gc.enabled }}
+# matrix-gc CronJob: at 04:00 Beijing time, delete every room whose joined
+# member count is <= gc.memberThreshold (1 by default). docker/gc kicks the
+# lone member and purges the room via the Synapse admin API. It mints a
+# throwaway admin token from the registration shared secret and deactivates
+# it afterwards, so no admin password is stored.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: matrix-gc
+spec:
+  schedule: {{ .Values.matrix.gc.schedule | quote }}
+  timeZone: {{ .Values.matrix.gc.timeZone | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 600
+  jobTemplate:
+    spec:
+      ttlSecondsAfterFinished: 86400
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: matrix-gc
+        spec:
+          restartPolicy: Never
+          {{- if .Values.matrix.imagePullSecretName }}
+          imagePullSecrets:
+            - name: {{ .Values.matrix.imagePullSecretName }}
+          {{- end }}
+          containers:
+            - name: matrix-gc
+              image: {{ .Values.matrix.gc.image }}
+              imagePullPolicy: Always
+              env:
+                - name: SYNAPSE_URL
+                  value: "http://matrix-synapse:8008"
+                - name: REGISTRATION_SHARED_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: matrix-gc
+                      key: registration_shared_secret
+                - name: GC_MEMBER_THRESHOLD
+                  value: {{ .Values.matrix.gc.memberThreshold | quote }}
+                - name: GC_DRY_RUN
+                  value: {{ .Values.matrix.gc.dryRun | quote }}
+                - name: GC_BLOCK
+                  value: {{ .Values.matrix.gc.block | quote }}
+              resources:
+                requests:
+                  memory: "64Mi"
+                  cpu: "50m"
+                limits:
+                  memory: "256Mi"
+                  cpu: "500m"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: matrix-gc
+type: Opaque
+stringData:
+  registration_shared_secret: {{ .Values.matrix.secrets.registrationSharedSecret | quote }}
+{{- end }}

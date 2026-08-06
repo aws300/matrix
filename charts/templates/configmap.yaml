@@ -1,0 +1,195 @@
+{{- $serverName := .Values.matrix.serverName }}
+{{- $baseUrl := printf "https://%s" .Values.matrix.host.frontend }}
+{{- /* Parse the oidc:// connection string (scaffold format):
+       oidc://CLIENT_ID:CLIENT_SECRET@ISSUER_HOST?scope=s1%20s2...
+       Empty CLIENT_SECRET → public client (client_auth_method "none" + PKCE). */}}
+{{- $oidcEnabled := and .Values.matrix.auth.oidcEnabled (.Values.matrix.config.auth | default "" | ne "") }}
+{{- $oidcClientId := "" }}
+{{- $oidcClientSecret := "" }}
+{{- $oidcIssuer := "" }}
+{{- $oidcScopes := list "openid" "profile" "email" }}
+{{- if $oidcEnabled }}
+{{- $u := urlParse .Values.matrix.config.auth }}
+{{- $userinfo := $u.userinfo | default "" }}
+{{- $oidcClientId = splitList ":" $userinfo | first }}
+{{- if contains ":" $userinfo }}
+{{- $oidcClientSecret = index (splitList ":" $userinfo) 1 }}
+{{- end }}
+{{- $oidcIssuer = printf "https://%s" $u.host }}
+{{- if $u.query }}
+{{- $oidcScopes = $u.query | trimPrefix "scope=" | replace "%20" " " | splitList " " | compact }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: matrix-config
+data:
+  homeserver.yaml: |
+    server_name: {{ $serverName | quote }}
+    public_baseurl: {{ printf "%s/" $baseUrl | quote }}
+    pid_file: /data/homeserver.pid
+    {{- if .Values.matrix.rtc.enabled }}
+
+    # Advertise the MatrixRTC transport (Element Call / Element X mobile).
+    # Without this clients fail with MISSING_MATRIX_RTC_TRANSPORT.
+    serve_server_wellknown: true
+    extra_well_known_client_content:
+      org.matrix.msc4143.rtc_foci:
+        - type: livekit
+          livekit_service_url: {{ printf "https://%s" .Values.matrix.host.rtc | quote }}
+
+    # Required by Element Call: room summary over federation-less lookups
+    # (MSC3266), state-after in sync (MSC4222) and delayed events (MSC4140)
+    # for reliable call-membership cleanup.
+    experimental_features:
+      msc3266_enabled: true
+      msc4222_enabled: true
+    max_event_delay_duration: 24h
+    # Call signalling sends bursts of small events; relax per-message limits.
+    rc_message:
+      per_second: 0.5
+      burst_count: 30
+    rc_delayed_event_mgmt:
+      per_second: 1
+      burst_count: 20
+    {{- end }}
+
+    listeners:
+      - port: 8008
+        tls: false
+        type: http
+        x_forwarded: true
+        resources:
+          - names: [client, federation]
+            compress: false
+
+    database:
+      name: psycopg2
+      args:
+        user: {{ .Values.matrix.database.user | quote }}
+        password: {{ .Values.matrix.database.password | quote }}
+        database: {{ .Values.matrix.database.name | quote }}
+        host: {{ .Values.matrix.database.host | quote }}
+        port: {{ .Values.matrix.database.port }}
+        cp_min: 5
+        cp_max: 10
+
+    log_config: "/config/log.config"
+
+    media_store_path: /data/media_store
+    max_upload_size: 50M
+    dynamic_thumbnails: true
+
+    # Username/password login is always on; OIDC/SSO (below) is additional.
+    password_config:
+      enabled: true
+    enable_registration: false
+    enable_registration_without_verification: false
+
+    signing_key_path: "/data/signing.key"
+
+    macaroon_secret_key: {{ .Values.matrix.secrets.macaroonSecretKey | quote }}
+    form_secret: {{ .Values.matrix.secrets.formSecret | quote }}
+    registration_shared_secret: {{ .Values.matrix.secrets.registrationSharedSecret | quote }}
+
+    trusted_key_servers:
+      - server_name: "matrix.org"
+    suppress_key_server_warning: true
+
+    # Federation disabled — private deployment.
+    federation_domain_whitelist: []
+
+    report_stats: false
+
+    presence:
+      enabled: false
+    {{- if $oidcEnabled }}
+
+    # OIDC/SSO in addition to password login. A Matrix user is auto-created
+    # from the email prefix on first SSO login; allow_existing_users links
+    # the OIDC account to a pre-existing user with the same localpart.
+    oidc_providers:
+      - idp_id: nx_account
+        idp_name: "SSO"
+        issuer: {{ $oidcIssuer | quote }}
+        client_id: {{ $oidcClientId | quote }}
+        # Public clients (empty secret) still use client_secret_post with an
+        # empty value: the IdP ignores it (PKCE carries the proof) and its
+        # metadata does not advertise "none", which Synapse validates strictly.
+        client_secret: {{ $oidcClientSecret | quote }}
+        client_auth_method: "client_secret_post"
+        scopes: {{ toJson $oidcScopes }}
+        pkce_method: "always"
+        allow_existing_users: true
+        user_mapping_provider:
+          config:
+            localpart_template: "{{ `{{ user.email.split('@')[0] }}` }}"
+            display_name_template: "{{ `{{ user.name or user.email.split('@')[0] }}` }}"
+            email_template: "{{ `{{ user.email }}` }}"
+    {{- end }}
+    {{- if .Values.matrix.turn.uri }}
+
+    turn_uris:
+      - {{ .Values.matrix.turn.uri | quote }}
+    turn_shared_secret: {{ .Values.matrix.turn.sharedSecret | quote }}
+    turn_user_lifetime: 14400000
+    turn_allow_guests: false
+    {{- end }}
+
+  log.config: |
+    version: 1
+    formatters:
+      precise:
+        format: '%(asctime)s - %(name)s - %(lineno)d - %(levelname)s - %(request)s - %(message)s'
+    handlers:
+      console:
+        class: logging.StreamHandler
+        formatter: precise
+    loggers:
+      synapse.storage.SQL:
+        level: WARNING
+    root:
+      level: INFO
+      handlers: [console]
+    disable_existing_loggers: false
+
+  element-config.json: |
+    {
+      "default_server_config": {
+        "m.homeserver": {
+          "base_url": {{ $baseUrl | quote }},
+          "server_name": {{ $serverName | quote }}
+        }
+      },
+      "brand": "Matrix Chat",
+      "disable_custom_urls": true,
+      "disable_guests": true,
+      "disable_3pid_login": true,
+      "default_theme": "light",
+      "default_country_code": "CN",
+      "show_labs_settings": true,
+      "features": {
+        "feature_group_calls": true,
+        "feature_video_rooms": true,
+        "feature_element_call_video_rooms": true
+      },
+      "element_call": {
+        "use_exclusively": true
+      },
+      "default_federate": false,
+      "room_directory": {
+        "servers": [{{ $serverName | quote }}]
+      },
+      "enable_presence_by_hs_url": {
+        {{ $baseUrl | quote }}: false
+      },
+      "setting_defaults": {
+        "breadcrumbs": true
+      }
+    }
+
+  admin-config.json: |
+    {
+      "restrictBaseUrl": {{ $baseUrl | quote }}
+    }

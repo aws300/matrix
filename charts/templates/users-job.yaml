@@ -1,0 +1,120 @@
+{{- if .Values.matrix.users }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: matrix-users
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-1"
+    "helm.sh/hook-delete-policy": before-hook-creation
+type: Opaque
+stringData:
+  users.json: {{ .Values.matrix.users | toJson | quote }}
+  registration_shared_secret: {{ .Values.matrix.secrets.registrationSharedSecret | quote }}
+---
+# Provision username/password accounts through the Synapse admin register API.
+# Idempotent: existing users are left untouched (password is NOT reset).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: matrix-provision-users
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 5
+  template:
+    metadata:
+      labels:
+        app: matrix-provision-users
+    spec:
+      restartPolicy: OnFailure
+      {{- if .Values.matrix.imagePullSecretName }}
+      imagePullSecrets:
+        - name: {{ .Values.matrix.imagePullSecretName }}
+      {{- end }}
+      containers:
+        - name: provision-users
+          image: {{ .Values.matrix.image.synapse }}
+          command:
+            - python3
+            - -u
+            - -c
+            - |
+              import hashlib, hmac, json, os, sys, time
+              import urllib.error, urllib.request
+
+              SYNAPSE_URL = os.environ["SYNAPSE_URL"]
+              SECRET = os.environ["REGISTRATION_SHARED_SECRET"]
+              USERS = json.loads(os.environ["USERS_JSON"])
+
+              def request(path, data=None, method="GET"):
+                  req = urllib.request.Request(
+                      SYNAPSE_URL + path,
+                      data=json.dumps(data).encode() if data else None,
+                      headers={"Content-Type": "application/json"},
+                      method=method,
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=15) as resp:
+                          body = resp.read()
+                          try:
+                              return resp.status, json.loads(body or b"{}")
+                          except json.JSONDecodeError:
+                              return resp.status, {"text": body.decode(errors="replace")}
+                  except urllib.error.HTTPError as e:
+                      body = e.read()
+                      try:
+                          return e.code, json.loads(body)
+                      except json.JSONDecodeError:
+                          return e.code, {"error": body.decode(errors="replace")}
+                  except Exception as e:
+                      return 0, {"error": str(e)}
+
+              print("Waiting for Synapse to be ready...")
+              while True:
+                  status, _ = request("/health")
+                  if status == 200:
+                      break
+                  time.sleep(5)
+              print("Synapse is ready")
+
+              failed = False
+              for user in USERS:
+                  name, password, admin = user["name"], user["password"], bool(user.get("admin"))
+                  status, resp = request("/_synapse/admin/v1/register")
+                  if status != 200:
+                      print(f"ERROR getting nonce: {resp}"); failed = True; continue
+                  nonce = resp["nonce"]
+                  mac_content = f"{nonce}\x00{name}\x00{password}\x00" + ("admin" if admin else "notadmin")
+                  mac = hmac.new(SECRET.encode(), mac_content.encode(), hashlib.sha1).hexdigest()
+                  status, resp = request(
+                      "/_synapse/admin/v1/register",
+                      data={"nonce": nonce, "username": name, "password": password,
+                            "admin": admin, "mac": mac},
+                      method="POST",
+                  )
+                  if status == 200:
+                      print(f"created: {resp.get('user_id')} (admin={admin})")
+                  elif status == 400 and "User ID already taken" in str(resp):
+                      print(f"exists:  @{name} — skipped")
+                  else:
+                      print(f"ERROR creating @{name}: {status} {resp}"); failed = True
+
+              sys.exit(1 if failed else 0)
+          env:
+            - name: SYNAPSE_URL
+              value: "http://matrix-synapse:8008"
+            - name: REGISTRATION_SHARED_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: matrix-users
+                  key: registration_shared_secret
+            - name: USERS_JSON
+              valueFrom:
+                secretKeyRef:
+                  name: matrix-users
+                  key: users.json
+{{- end }}

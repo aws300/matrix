@@ -1,0 +1,104 @@
+{{- if .Values.matrix.rtc.enabled }}
+# MatrixRTC authorisation service (lk-jwt-service): exchanges a Matrix
+# OpenID token for a LiveKit JWT so Element Call / Element X can join the
+# LiveKit SFU. Advertised to clients via .well-known (org.matrix.msc4143.rtc_foci).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: matrix-rtc-livekit
+type: Opaque
+stringData:
+  LIVEKIT_KEY: {{ .Values.matrix.rtc.livekitKey | quote }}
+  LIVEKIT_SECRET: {{ .Values.matrix.rtc.livekitSecret | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: matrix-rtc
+spec:
+  selector:
+    app: matrix-rtc
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matrix-rtc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: matrix-rtc
+  template:
+    metadata:
+      labels:
+        app: matrix-rtc
+    spec:
+      {{- if .Values.matrix.imagePullSecretName }}
+      imagePullSecrets:
+        - name: {{ .Values.matrix.imagePullSecretName }}
+      {{- end }}
+      containers:
+        - name: lk-jwt-service
+          image: {{ .Values.matrix.rtc.image }}
+          ports:
+            - containerPort: 8080
+          env:
+            - name: LIVEKIT_URL
+              value: {{ .Values.matrix.rtc.livekitUrl | quote }}
+            - name: LIVEKIT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: matrix-rtc-livekit
+                  key: LIVEKIT_KEY
+            - name: LIVEKIT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: matrix-rtc-livekit
+                  key: LIVEKIT_SECRET
+            - name: LK_JWT_PORT
+              value: "8080"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "25m"
+            limits:
+              memory: "128Mi"
+              cpu: "200m"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: matrix-rtc
+spec:
+  parentRefs:
+    - name: {{ $.Values.global.gateway }}
+      namespace: {{ $.Values.global.gatewayNamespace }}
+  hostnames:
+    - {{ $.Values.matrix.host.rtc | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: matrix-rtc
+          port: 8080
+{{- end }}

@@ -1,0 +1,150 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: matrix-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.matrix.storage.storageClassName }}
+  storageClassName: {{ .Values.matrix.storage.storageClassName }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.matrix.storage.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: matrix-synapse
+spec:
+  selector:
+    app: matrix-synapse
+  ports:
+    - name: http
+      port: 8008
+      targetPort: 8008
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matrix-synapse
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: matrix-synapse
+  template:
+    metadata:
+      labels:
+        app: matrix-synapse
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      {{- if .Values.matrix.imagePullSecretName }}
+      imagePullSecrets:
+        - name: {{ .Values.matrix.imagePullSecretName }}
+      {{- end }}
+      initContainers:
+        # Create the Synapse database if it does not exist yet.
+        - name: init-db
+          image: postgres:17
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              until pg_isready -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER"; do
+                echo "Waiting for PostgreSQL..."; sleep 2
+              done
+              if psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d postgres -lqt | cut -d \| -f 1 | grep -qw "$DB_NAME"; then
+                echo "Database $DB_NAME already exists"
+              else
+                psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d postgres \
+                  -c "CREATE DATABASE $DB_NAME OWNER $DB_USER ENCODING 'UTF8' LC_COLLATE='C' LC_CTYPE='C' TEMPLATE=template0;"
+                echo "Database $DB_NAME created"
+              fi
+          env:
+            - name: DB_HOST
+              value: {{ .Values.matrix.database.host | quote }}
+            - name: DB_PORT
+              value: {{ .Values.matrix.database.port | quote }}
+            - name: DB_USER
+              value: {{ .Values.matrix.database.user | quote }}
+            - name: DB_NAME
+              value: {{ .Values.matrix.database.name | quote }}
+            - name: PGPASSWORD
+              value: {{ .Values.matrix.database.password | quote }}
+        # Generate the signing key on first run; kept on the PVC afterwards.
+        - name: init-signing-key
+          image: {{ .Values.matrix.image.synapse }}
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              if [ -f /data/signing.key ]; then
+                echo "Signing key already exists"
+              else
+                python -c "
+              import signedjson.key
+              key = signedjson.key.generate_signing_key('a')
+              with open('/data/signing.key', 'w') as f:
+                  signedjson.key.write_signing_keys(f, [key])
+              "
+                echo "Signing key generated"
+              fi
+              mkdir -p /data/media_store
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      containers:
+        - name: synapse
+          image: {{ .Values.matrix.image.synapse }}
+          command: ["python", "-m", "synapse.app.homeserver"]
+          args: ["-c", "/config/homeserver.yaml"]
+          ports:
+            - containerPort: 8008
+              name: http
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8008
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8008
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "4Gi"
+              cpu: "2"
+      volumes:
+        - name: config
+          configMap:
+            name: matrix-config
+            items:
+              - key: homeserver.yaml
+                path: homeserver.yaml
+              - key: log.config
+                path: log.config
+        - name: data
+          persistentVolumeClaim:
+            claimName: matrix-data

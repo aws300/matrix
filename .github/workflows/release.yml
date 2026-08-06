@@ -1,0 +1,40 @@
+name: Publish Helm chart to GHCR
+
+# On every push / merge to main, package the Helm chart and push it to
+# ghcr.io as an OCI artifact. There is no image build step: all container
+# images are official upstream images (Synapse, Element Web, Synapse Admin)
+# pinned in charts/values.yaml.
+#
+# This YAML is repo-agnostic: every repo/app-specific value is derived from
+# GitHub context (github.repository / github.repository_owner), so the file
+# can be copied to any matrix repo unchanged.
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  chart:
+    name: Publish Helm chart to GHCR (OCI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Log in to GHCR (Helm)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" \
+            | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Package & push chart
+        run: |
+          helm package charts/ --destination /tmp/chart
+          CHART_TGZ="$(ls /tmp/chart/*.tgz | head -1)"
+          helm push "$CHART_TGZ" "oci://ghcr.io/${{ github.repository_owner }}"
