@@ -58,7 +58,7 @@ matrix/
 │       ├── Dockerfile
 │       └── gc.py
 ├── scripts/
-│   ├── deploy.sh               # chart push + helm deploy + smoke test + gc
+│   ├── deploy.sh               # chart/image push + helm deploy + smoke test + gc
 │   ├── render-values.sh        # CI values renderer
 │   ├── set-avatars.sh          # upload + set user avatars
 │   └── update_password.sh      # bulk password reset (optional separate admin password)
@@ -117,7 +117,8 @@ PKCE (S256) for the code exchange.
 | `./scripts/deploy.sh chart` | Package + push the chart to ghcr.io (OCI) |
 | `./scripts/deploy.sh all` | Push chart + deploy |
 | `./scripts/deploy.sh test` | Smoke-test the deployment |
-| `./scripts/deploy.sh gc` | Build+push matrix-gc to ECR, then run the room GC once |
+| `./scripts/deploy.sh image` | Build+push matrix-gc to `ghcr.io/aws300/matrix:gc` (arm64 + amd64) |
+| `./scripts/deploy.sh gc` | Build+push matrix-gc, then run the room GC once |
 | `./scripts/deploy.sh delete` | Uninstall the Helm release |
 
 Defaults: release `matrix`, namespace `matrix`. Override with
@@ -135,7 +136,8 @@ token, so repeated runs never pile up accounts/devices/tokens. Configure under
 `matrix.gc` in `charts/values.yaml`
 (`enabled`, `schedule`, `timeZone`, `memberThreshold`, `dryRun`, `block`).
 
-Manual run (builds+pushes the image to ECR `matrix/matrix-gc`, then runs once
+The image is public at `ghcr.io/aws300/matrix:gc` (linux/arm64 + linux/amd64,
+no pull secret needed). Manual run (builds+pushes the image, then runs once
 against the live server):
 
 ```bash

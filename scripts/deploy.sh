@@ -14,7 +14,8 @@
 #   deploy   — Deploy the chart to the current cluster
 #   all      — Push chart + deploy
 #   test     — Smoke-test the deployed services
-#   gc       — Build+push the matrix-gc image to ECR, then run the room GC once
+#   image    — Build+push the matrix-gc image (ghcr.io/aws300/matrix:gc)
+#   gc       — Build+push the matrix-gc image, then run the room GC once
 #   delete   — Uninstall the Helm release
 
 set -euo pipefail
@@ -22,8 +23,8 @@ set -euo pipefail
 # ============================================================
 # Config
 # ============================================================
-# GitHub Container Registry (Helm chart only; images are public upstream).
-GHCR_OWNER="${GHCR_OWNER:-matrix}"
+# GitHub Container Registry: the Helm chart and the matrix-gc image.
+GHCR_OWNER="${GHCR_OWNER:-aws300}"
 GHCR_REGISTRY="ghcr.io"
 
 HELM_RELEASE_NAME="${HELM_RELEASE_NAME:-matrix}"
@@ -34,15 +35,11 @@ HELM_VALUES_FILE="${HELM_VALUES_FILE:-}"
 FRONTEND_HOST="${FRONTEND_HOST:-matrix.example.com}"
 ADMIN_HOST="${ADMIN_HOST:-matrix-admin.example.com}"
 
-# ECR for custom images (currently only matrix-gc). Prefix: matrix/matrix-gc.
-AWS_ACCOUNT_ID="${AWS_ACCOUNT_ID:-123456789012}"
-AWS_REGION="${AWS_REGION:-us-west-2}"
-ECR_REGISTRY="${ECR_REGISTRY:-${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com}"
-GC_IMAGE_REPO="${GC_IMAGE_REPO:-matrix/matrix-gc}"
-GC_IMAGE_TAG="${GC_IMAGE_TAG:-latest}"
-GC_IMAGE="${ECR_REGISTRY}/${GC_IMAGE_REPO}:${GC_IMAGE_TAG}"
-# Build for the cluster's node arch (arm64) by default.
-IMAGE_PLATFORM="${IMAGE_PLATFORM:-linux/arm64}"
+# The only custom image (matrix-gc) shares the chart's ghcr repository under
+# the "gc" tag. The package is public, so the cluster needs no pull secret.
+GC_IMAGE="${GC_IMAGE:-${GHCR_REGISTRY}/${GHCR_OWNER}/matrix:gc}"
+# The cluster mixes arm64 and amd64 nodes; build both.
+IMAGE_PLATFORM="${IMAGE_PLATFORM:-linux/arm64,linux/amd64}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -66,7 +63,8 @@ Commands:
   deploy    Deploy the chart to the current cluster
   all       Push chart + deploy
   test      Smoke-test the deployed services
-  gc        Build+push the matrix-gc image to ECR, then run the room GC once.
+  image     Build+push the matrix-gc image to ${GC_IMAGE}
+  gc        Build+push the matrix-gc image, then run the room GC once.
             Flags: --dry-run (list only), --no-build (skip image build/push).
   delete    Uninstall the Helm release
 
@@ -75,7 +73,9 @@ GHCR authentication for 'chart' (any one of):
   gh auth token               Used automatically if the GitHub CLI is logged in
 
 Optional environment variables:
-  GHCR_OWNER          ghcr namespace (default: matrix)
+  GHCR_OWNER          ghcr namespace (default: aws300)
+  GC_IMAGE            default: ghcr.io/aws300/matrix:gc
+  IMAGE_PLATFORM      default: linux/arm64,linux/amd64
   HELM_RELEASE_NAME   default: matrix
   HELM_NAMESPACE      default: matrix
   HELM_VALUES_FILE    default: (none, uses charts/values.yaml)
@@ -89,7 +89,8 @@ check_deps() {
     # cleaner locally; the rest drive Helm/kubectl.
     local cmds
     case "${1:-}" in
-        gc) cmds="aws docker python3" ;;
+        image) cmds="docker" ;;
+        gc) cmds="docker python3" ;;
         *)  cmds="kubectl helm" ;;
     esac
     local missing=()
@@ -138,13 +139,16 @@ push_chart() {
 
     local pkg_dir
     pkg_dir="$(mktemp -d)"
-    trap "rm -rf $pkg_dir" EXIT
+    # Expand now: pkg_dir is local and gone by the time EXIT fires.
+    # shellcheck disable=SC2064
+    trap "rm -rf '$pkg_dir'" EXIT
 
     helm package "$chart_dir" --destination "$pkg_dir" \
         || fail "helm package failed"
 
-    local pkg_file
-    pkg_file="$(ls "$pkg_dir"/*.tgz | head -1)"
+    local pkgs pkg_file
+    pkgs=("$pkg_dir"/*.tgz)
+    pkg_file="${pkgs[0]}"
 
     helm push "$pkg_file" "oci://${GHCR_REGISTRY}/${GHCR_OWNER}" \
         || fail "helm push failed"
@@ -195,10 +199,13 @@ test_deployment() {
     log "========== Testing deployment =========="
 
     log "1. Synapse health (in-cluster):"
-    kubectl run --rm -i matrix-test-health --image=curlimages/curl:8.14.1 --restart=Never \
+    if kubectl run --rm -i matrix-test-health --image=curlimages/curl:8.14.1 --restart=Never \
         -n "$HELM_NAMESPACE" -- \
-        curl -sf "http://matrix-synapse.${HELM_NAMESPACE}.svc.cluster.local:8008/health" \
-        && info "Synapse healthy" || warn "Synapse not responding"
+        curl -sf "http://matrix-synapse.${HELM_NAMESPACE}.svc.cluster.local:8008/health"; then
+        info "Synapse healthy"
+    else
+        warn "Synapse not responding"
+    fi
 
     log "2. Matrix client API versions (public):"
     if curl -sf "https://${FRONTEND_HOST}/_matrix/client/versions" > /dev/null; then
@@ -234,30 +241,25 @@ delete_release() {
 # ============================================================
 # GC (single-member room cleanup) — build image + run once
 # ============================================================
-ecr_docker_login() {
-    log "Logging Docker into ECR ${ECR_REGISTRY} ..."
-    aws ecr get-login-password --region "$AWS_REGION" \
-        | docker login --username AWS --password-stdin "$ECR_REGISTRY" \
-        || fail "ECR docker login failed"
-    info "ECR docker login OK"
-}
-
-ensure_ecr_repo() {
-    aws ecr describe-repositories --repository-names "$GC_IMAGE_REPO" \
-        --region "$AWS_REGION" >/dev/null 2>&1 && return
-    log "Creating ECR repository '$GC_IMAGE_REPO' ..."
-    aws ecr create-repository --repository-name "$GC_IMAGE_REPO" \
-        --region "$AWS_REGION" >/dev/null || fail "Failed to create ECR repo"
+ghcr_docker_login() {
+    # Reuse an existing `docker login ghcr.io` when no token is supplied.
+    local token user
+    token="$(_ghcr_token)"
+    if [[ -z "$token" ]]; then
+        info "No GHCR token; using the existing docker credentials for ${GHCR_REGISTRY}"
+        return
+    fi
+    user="${GHCR_USER:-${USER:-token}}"
+    echo "$token" | docker login "$GHCR_REGISTRY" --username "$user" --password-stdin \
+        || fail "GHCR docker login failed"
 }
 
 build_push_gc() {
     log "========== Building and pushing matrix-gc image =========="
-    ensure_ecr_repo
-    ecr_docker_login
-    docker build --platform "$IMAGE_PLATFORM" -t "$GC_IMAGE" "$SCRIPT_DIR/docker/gc" \
-        || fail "matrix-gc build failed"
-    docker push "$GC_IMAGE" || fail "matrix-gc push failed"
-    info "Pushed: $GC_IMAGE"
+    ghcr_docker_login
+    docker buildx build --platform "$IMAGE_PLATFORM" -t "$GC_IMAGE" --push \
+        "$SCRIPT_DIR/docker/gc" || fail "matrix-gc build/push failed"
+    info "Pushed: $GC_IMAGE ($IMAGE_PLATFORM)"
 }
 
 # Run the GC once, locally, against the live Synapse admin API — for manual
@@ -308,6 +310,7 @@ check_deps "$COMMAND"
 
 case "$COMMAND" in
     chart)    push_chart ;;
+    image)    build_push_gc ;;
     deploy)   deploy_helm "$@" ;;
     all)      push_chart && deploy_helm "$@" ;;
     test)     test_deployment ;;

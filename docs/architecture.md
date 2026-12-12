@@ -101,7 +101,7 @@ each room with `joined_members <= matrix.gc.memberThreshold` (1 by default),
 calls `DELETE /_synapse/admin/v1/rooms/<id>` — which kicks the remaining
 member and then purges the room (satisfying "remove members, then delete").
 
-The cleaner image (`docker/gc`, pushed to ECR `matrix/matrix-gc`) is pure
+The cleaner image (`docker/gc`, published as `ghcr.io/aws300/matrix:gc`) is pure
 stdlib Python. It authenticates as one fixed service account,
 `@matrix-gc-runner`, created on first run via `registration_shared_secret` and
 reused thereafter — its password is derived deterministically from the shared

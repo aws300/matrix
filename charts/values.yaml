@@ -97,9 +97,9 @@ matrix:
   # docker/gc, which kicks the lone member of each such room and purges it.
   gc:
     enabled: true
-    # Custom image (built from docker/gc, pushed to your registry by
-    # scripts/deploy.sh gc). Replace with your own registry/repository.
-    image: "YOUR_REGISTRY/matrix-gc:latest"
+    # Custom image built from docker/gc and published (public, multi-arch)
+    # by `scripts/deploy.sh gc`. Pulled with imagePullPolicy Always.
+    image: "ghcr.io/aws300/matrix:gc"
     # schedule + timeZone: 04:00 Beijing time every day.
     schedule: "0 4 * * *"
     timeZone: "Asia/Shanghai"
