@@ -21,7 +21,7 @@ permissions:
 jobs:
   chart:
     name: Publish Helm chart to GHCR (OCI)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
